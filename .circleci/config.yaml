@@ -1,0 +1,47 @@
+version: 2.1
+
+jobs:
+  build-and-test:
+    docker:
+      # Replace with your stack's official image (e.g., cimg/node:20.11, cimg/python:3.12, cimg/go:1.22)
+      - image: cimg/base:stable
+    steps:
+      - checkout
+
+      # Example: Restore cached dependencies (uncomment & adjust for your package manager)
+      # - restore_cache:
+      #     keys:
+      #       - v1-dependencies-{{ checksum "package-lock.json" }}
+
+      - run:
+          name: Install Dependencies
+          command: |
+            echo "Installing dependencies..."
+            # npm ci  OR  pip install -r requirements.txt
+
+      # Example: Save dependencies to cache
+      # - save_cache:
+      #     paths:
+      #       - node_modules
+      #     key: v1-dependencies-{{ checksum "package-lock.json" }}
+
+      - run:
+          name: Run Tests
+          command: |
+            echo "Running test suite..."
+            # npm test  OR  pytest
+
+      - run:
+          name: Build Application
+          command: |
+            echo "Building project..."
+            # npm run build
+
+workflows:
+  main-pipeline:
+    jobs:
+      - build-and-test:
+          filters:
+            branches:
+              only:
+                - main
