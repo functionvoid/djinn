@@ -3,39 +3,71 @@ version: 2.1
 jobs:
   build-and-test:
     docker:
-      # Replace with your stack's official image (e.g., cimg/node:20.11, cimg/python:3.12, cimg/go:1.22)
       - image: cimg/base:stable
     steps:
       - checkout
-
-      # Example: Restore cached dependencies (uncomment & adjust for your package manager)
-      # - restore_cache:
-      #     keys:
-      #       - v1-dependencies-{{ checksum "package-lock.json" }}
-
       - run:
-          name: Install Dependencies
+          name: Validate release artifact
           command: |
-            echo "Installing dependencies..."
-            # npm ci  OR  pip install -r requirements.txt
+            unzip -t djinn-github-repo.zip
+            unzip -p djinn-github-repo.zip djinn/index.html | grep -Fq "<title>DJINN"
 
-      # Example: Save dependencies to cache
-      # - save_cache:
-      #     paths:
-      #       - node_modules
-      #     key: v1-dependencies-{{ checksum "package-lock.json" }}
-
+  deploy-production:
+    docker:
+      - image: cimg/base:stable
+    environment:
+      COMPONENT_NAME: djinn
+      NAMESPACE: functionvoid
+      ENVIRONMENT_NAME: production
+    steps:
+      - checkout
       - run:
-          name: Run Tests
+          name: Plan release
           command: |
-            echo "Running test suite..."
-            # npm test  OR  pytest
-
+            circleci run release plan \
+              --environment-name="${ENVIRONMENT_NAME}" \
+              --namespace="${NAMESPACE}" \
+              --component-name="${COMPONENT_NAME}" \
+              --target-version="${CIRCLE_SHA1}"
       - run:
-          name: Build Application
+          name: Trigger EdgeOne deployment
           command: |
-            echo "Building project..."
-            # npm run build
+            test -n "${EDGEONE_DEPLOY_HOOK_URL}"
+            curl --fail --silent --show-error \
+              --request POST \
+              --header "Content-Type: application/json" \
+              --data "{\"target_version\":\"${CIRCLE_SHA1}\"}" \
+              "${EDGEONE_DEPLOY_HOOK_URL}"
+      - run:
+          name: Validate production release
+          command: |
+            test -n "${EDGEONE_BASE_URL}"
+            for attempt in $(seq 1 12); do
+              if curl --fail --silent --show-error --max-time 10 \
+                "${EDGEONE_BASE_URL}" --output /tmp/djinn-release.html \
+                && grep -Fq "<title>DJINN" /tmp/djinn-release.html; then
+                exit 0
+              fi
+              sleep 10
+            done
+            echo "Production release did not pass the smoke check."
+            exit 1
+      - run:
+          name: Mark release successful
+          command: circleci run release update --status=SUCCESS
+          when: on_success
+      - run:
+          name: Mark release failed
+          command: circleci run release update --status=FAILED
+          when: on_fail
+
+  cancel-deploy:
+    docker:
+      - image: cimg/base:stable
+    steps:
+      - run:
+          name: Mark canceled release
+          command: circleci run release update --status=CANCELED
 
 workflows:
   main-pipeline:
@@ -43,5 +75,18 @@ workflows:
       - build-and-test:
           filters:
             branches:
-              only:
-                - main
+              only: main
+      - deploy-production:
+          context: edgeone-production
+          requires:
+            - build-and-test
+          filters:
+            branches:
+              only: main
+      - cancel-deploy:
+          requires:
+            - deploy-production:
+                - canceled
+          filters:
+            branches:
+              only: main
