@@ -1,0 +1,124 @@
+version: 2.1
+
+jobs:
+  cancel-deploy:
+    docker:
+      - image: cimg/base:stable
+    environment:
+      COMPONENT_NAME: "<< pipeline.deploy.component_name >>"
+      ENVIRONMENT_NAME: "<< pipeline.deploy.environment_name >>"
+      NAMESPACE: "<< pipeline.deploy.namespace >>"
+      TARGET_VERSION: "<< pipeline.deploy.target_version >>"
+    steps:
+      - run:
+          name: Mark canceled release
+          command: circleci run release update --status=CANCELED
+  cancel-cancel-deploy:
+    docker:
+      - image: cimg/base:stable
+    steps:
+      - run:
+          name: Update planned release to CANCELED
+          command: |
+            circleci run release update cancel-deploy \
+              --status=CANCELED
+
+  deploy-production:
+    docker:
+      - image: cimg/base:stable
+    environment:
+      COMPONENT_NAME: "<< pipeline.deploy.component_name >>"
+      NAMESPACE: "<< pipeline.deploy.namespace >>"
+      ENVIRONMENT_NAME: "<< pipeline.deploy.environment_name >>"
+      TARGET_VERSION: "<< pipeline.deploy.target_version >>"
+    steps:
+      - checkout
+      - run:
+          name: Plan release
+          command: |
+            circleci run release plan \
+              --environment-name="${ENVIRONMENT_NAME}" \
+              --namespace="${NAMESPACE}" \
+              --component-name="${COMPONENT_NAME}" \
+              --target-version="${TARGET_VERSION}"
+      - run:
+          name: Trigger EdgeOne deployment
+          command: |
+            test -n "${EDGEONE_DEPLOY_HOOK_URL}"
+            curl --fail --silent --show-error \
+              --request POST \
+              --header "Content-Type: application/json" \
+              --data "{\"target_version\":\"${TARGET_VERSION}\"}" \
+              "${EDGEONE_DEPLOY_HOOK_URL}"
+      - run:
+          name: Validate production release
+          command: |
+            test -n "${EDGEONE_BASE_URL}"
+            for attempt in $(seq 1 12); do
+              if curl --fail --silent --show-error --max-time 10 \
+                "${EDGEONE_BASE_URL}" --output /tmp/djinn-release.html \
+                && grep -Fq "<title>DJINN" /tmp/djinn-release.html; then
+                exit 0
+              fi
+              sleep 10
+            done
+            echo "Production release did not pass the smoke check."
+            exit 1
+      - run:
+          name: Mark release failed
+          command: circleci run release update --status=FAILED
+          when: on_fail
+  cancel-deploy-production:
+    docker:
+      - image: cimg/base:stable
+    steps:
+      - run:
+          name: Update planned release to CANCELED
+          command: |
+            circleci run release update deploy-production \
+              --status=CANCELED
+  deploy-production-release:
+    type: release
+    plan_name: deploy-production
+    validation:
+      enabled: true
+      auto_rollback_on_failure: true
+  cancel-deploy-release:
+    type: release
+    plan_name: cancel-deploy
+    validation:
+      enabled: true
+      auto_rollback_on_failure: true
+
+
+workflows:
+  deploy:
+    jobs:
+      - cancel-deploy:
+          filters:
+            branches:
+              only: main
+      - cancel-deploy-release:
+          requires:
+            - cancel-deploy
+          filters:
+            branches:
+              only: main
+      - cancel-cancel-deploy:
+          requires:
+            - cancel-deploy:
+              - canceled
+      - deploy-production:
+          filters:
+            branches:
+              only: main
+      - deploy-production-release:
+          requires:
+            - deploy-production
+          filters:
+            branches:
+              only: main
+      - cancel-deploy-production:
+          requires:
+            - deploy-production:
+              - canceled
