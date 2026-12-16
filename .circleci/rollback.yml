@@ -1,27 +1,20 @@
 version: 2.1
 
 jobs:
-  rollback-production:
+  deploy-production-rollback:
     docker:
       - image: cimg/base:stable
     environment:
-      COMPONENT_NAME: djinn
-      NAMESPACE: functionvoid
-      ENVIRONMENT_NAME: production
-      TARGET_VERSION: << pipeline.deploy.target_version >>
+      COMPONENT_NAME: "<< pipeline.deploy.component_name >>"
+      NAMESPACE: "<< pipeline.deploy.namespace >>"
+      ENVIRONMENT_NAME: "<< pipeline.deploy.environment_name >>"
+      TARGET_VERSION: "<< pipeline.deploy.target_version >>"
     steps:
       - checkout
       - run:
-          name: Validate rollback target
+          name: Plan rollback
           command: |
-            if ! printf '%s' "${TARGET_VERSION}" | grep -Eq '^[0-9a-f]{7,40}$'; then
-              echo "Rollback target must be a Git commit SHA."
-              exit 1
-            fi
-      - run:
-          name: Plan rollback release
-          command: |
-            circleci run release plan \
+            circleci run release plan deploy-production-rollback \
               --environment-name="${ENVIRONMENT_NAME}" \
               --namespace="${NAMESPACE}" \
               --component-name="${COMPONENT_NAME}" \
@@ -30,12 +23,12 @@ jobs:
       - run:
           name: Trigger EdgeOne rollback
           command: |
-            test -n "${EDGEONE_ROLLBACK_HOOK_URL}"
+            test -n "${EDGEONE_DEPLOY_HOOK_URL}"
             curl --fail --silent --show-error \
               --request POST \
               --header "Content-Type: application/json" \
               --data "{\"target_version\":\"${TARGET_VERSION}\"}" \
-              "${EDGEONE_ROLLBACK_HOOK_URL}"
+              "${EDGEONE_DEPLOY_HOOK_URL}"
       - run:
           name: Validate production rollback
           command: |
@@ -51,28 +44,39 @@ jobs:
             echo "Production rollback did not pass the smoke check."
             exit 1
       - run:
-          name: Mark rollback successful
-          command: circleci run release update --status=SUCCESS
-          when: on_success
-      - run:
-          name: Mark rollback failed
-          command: circleci run release update --status=FAILED
+          name: Update deployment status to failed
+          command: circleci run release update deploy-production-rollback --status=FAILED
           when: on_fail
-
-  cancel-rollback:
+  cancel-deploy-production-rollback:
     docker:
       - image: cimg/base:stable
     steps:
       - run:
-          name: Mark canceled rollback
-          command: circleci run release update --status=CANCELED
+          name: Update planned release to CANCELED
+          command: |
+            circleci run release update deploy-production-rollback \
+              --status=CANCELED
+  deploy-production-rollback-release:
+    type: release
+    plan_name: deploy-production-rollback
+    validation:
+      enabled: true
+
 
 workflows:
   rollback:
     jobs:
-      - rollback-production:
-          context: edgeone-production
-      - cancel-rollback:
+      - deploy-production-rollback:
+          filters:
+            branches:
+              only: main
+      - deploy-production-rollback-release:
           requires:
-            - rollback-production:
-                - canceled
+            - deploy-production-rollback
+          filters:
+            branches:
+              only: main
+      - cancel-deploy-production-rollback:
+          requires:
+            - deploy-production-rollback:
+              - canceled
